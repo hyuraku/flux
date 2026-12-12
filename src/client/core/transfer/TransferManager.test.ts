@@ -94,11 +94,11 @@ const mockChunkManager = {
 
 // モジュールモック
 vi.mock('../connection/SignalingClient', () => ({
-  SignalingClient: vi.fn().mockImplementation(() => mockSignalingClient),
+  SignalingClient: vi.fn().mockImplementation(function () { return mockSignalingClient; }),
 }));
 
 vi.mock('../connection/WebRTCConnection', () => ({
-  WebRTCConnection: vi.fn().mockImplementation(() => mockWebRTCConnection),
+  WebRTCConnection: vi.fn().mockImplementation(function () { return mockWebRTCConnection; }),
 }));
 
 // インスタンスだけ差し替え、静的メソッドと定数（MAX_TRANSFER_BYTES など）は
@@ -106,7 +106,7 @@ vi.mock('../connection/WebRTCConnection', () => ({
 // 置き換えると実物と形が変わってしまう。
 vi.mock('./ChunkManager', async (importOriginal) => {
   const actual = await importOriginal<typeof import('./ChunkManager')>();
-  const MockedChunkManager = vi.fn().mockImplementation(() => mockChunkManager);
+  const MockedChunkManager = vi.fn().mockImplementation(function () { return mockChunkManager; });
   Object.assign(MockedChunkManager, {
     serializeChunk: actual.ChunkManager.serializeChunk,
     deserializeChunk: actual.ChunkManager.deserializeChunk,
@@ -116,11 +116,13 @@ vi.mock('./ChunkManager', async (importOriginal) => {
 });
 
 vi.mock('./CompressionService', () => ({
-  CompressionService: vi.fn().mockImplementation(() => ({
-    shouldCompress: vi.fn().mockReturnValue(false),
-    compress: vi.fn().mockImplementation((data) => Promise.resolve(data)),
-    decompress: vi.fn().mockImplementation((data) => Promise.resolve(data)),
-  })),
+  CompressionService: vi.fn().mockImplementation(function () {
+    return {
+      shouldCompress: vi.fn().mockReturnValue(false),
+      compress: vi.fn().mockImplementation((data) => Promise.resolve(data)),
+      decompress: vi.fn().mockImplementation((data) => Promise.resolve(data)),
+    };
+  }),
 }));
 
 describe('TransferManager', () => {

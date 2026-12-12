@@ -43,19 +43,21 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('../connection/SignalingClient', () => ({
-  SignalingClient: vi.fn(() => mocks.signalingClient),
+  SignalingClient: vi.fn(function () { return mocks.signalingClient; }),
 }));
 
 vi.mock('../connection/WebRTCConnection', () => ({
-  WebRTCConnection: vi.fn(() => mocks.webrtcConnection),
+  WebRTCConnection: vi.fn(function () { return mocks.webrtcConnection; }),
 }));
 
 vi.mock('./CompressionService', () => {
-  const CompressionServiceMock = vi.fn(() => ({
-    shouldCompress: () => false,
-    compress: (data: Uint8Array) => Promise.resolve(data),
-    decompress: (data: Uint8Array) => Promise.resolve(data),
-  }));
+  const CompressionServiceMock = vi.fn(function () {
+    return {
+      shouldCompress: () => false,
+      compress: (data: Uint8Array) => Promise.resolve(data),
+      decompress: (data: Uint8Array) => Promise.resolve(data),
+    };
+  });
   (CompressionServiceMock as unknown as { isSupported: () => boolean }).isSupported = () => true;
   return { CompressionService: CompressionServiceMock };
 });

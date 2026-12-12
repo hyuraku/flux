@@ -22,7 +22,7 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('../core/transfer/TransferManager', () => ({
-  TransferManager: vi.fn(() => mocks.instance),
+  TransferManager: vi.fn(function () { return mocks.instance; }),
 }));
 
 describe('useTransfer の初期化失敗', () => {
