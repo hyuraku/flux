@@ -1,9 +1,7 @@
-import '@testing-library/jest-dom';
-import { expect, afterEach } from 'vitest';
+// vitest 用の入口。matchers を expect に登録し、vitest の Assertion 型にも追加する
+import '@testing-library/jest-dom/vitest';
+import { afterEach } from 'vitest';
 import { cleanup } from '@testing-library/react';
-import * as matchers from '@testing-library/jest-dom/matchers';
-
-expect.extend(matchers);
 
 // jsdom の Blob に arrayBuffer() / stream() がない場合のポリフィル
 if (typeof Blob.prototype.arrayBuffer !== 'function') {

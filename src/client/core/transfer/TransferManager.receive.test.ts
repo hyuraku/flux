@@ -77,20 +77,22 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('../connection/SignalingClient', () => ({
-  SignalingClient: vi.fn(() => mocks.signalingClient),
+  SignalingClient: vi.fn(function () { return mocks.signalingClient; }),
 }));
 
 vi.mock('../connection/WebRTCConnection', () => ({
-  WebRTCConnection: vi.fn(() => mocks.webrtcConnection),
+  WebRTCConnection: vi.fn(function () { return mocks.webrtcConnection; }),
 }));
 
 // ChunkManager は実物を使う（受信経路の回帰テストのため）
 vi.mock('./CompressionService', () => {
-  const CompressionServiceMock = vi.fn(() => ({
-    shouldCompress: () => mocks.compression.shouldCompress,
-    compress: (data: Uint8Array) => Promise.resolve(data),
-    decompress: mocks.decompress,
-  }));
+  const CompressionServiceMock = vi.fn(function () {
+    return {
+      shouldCompress: () => mocks.compression.shouldCompress,
+      compress: (data: Uint8Array) => Promise.resolve(data),
+      decompress: mocks.decompress,
+    };
+  });
   (CompressionServiceMock as unknown as { isSupported: () => boolean }).isSupported = () =>
     mocks.compression.isSupported;
   return { CompressionService: CompressionServiceMock };

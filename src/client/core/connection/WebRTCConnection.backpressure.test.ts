@@ -21,9 +21,9 @@ describe('WebRTCConnection 送信バックプレッシャ', () => {
     channel = new FakeDataChannel();
     const pc = createFakePeerConnection(channel);
 
-    vi.stubGlobal('RTCPeerConnection', vi.fn(() => pc));
-    vi.stubGlobal('RTCSessionDescription', vi.fn((init: unknown) => init));
-    vi.stubGlobal('RTCIceCandidate', vi.fn((init: unknown) => init));
+    vi.stubGlobal('RTCPeerConnection', vi.fn(function () { return pc; }));
+    vi.stubGlobal('RTCSessionDescription', vi.fn(function (init: unknown) { return init; }));
+    vi.stubGlobal('RTCIceCandidate', vi.fn(function (init: unknown) { return init; }));
 
     connection = new WebRTCConnection();
     connection.create({ initiator: true });
@@ -42,7 +42,7 @@ describe('WebRTCConnection 送信バックプレッシャ', () => {
     it('相手から受け取ったデータチャネルにも低水位が設定される', () => {
       const remoteChannel = new FakeDataChannel();
       const pc = createFakePeerConnection(remoteChannel);
-      vi.stubGlobal('RTCPeerConnection', vi.fn(() => pc));
+      vi.stubGlobal('RTCPeerConnection', vi.fn(function () { return pc; }));
 
       const receiver = new WebRTCConnection();
       receiver.create({ initiator: false });

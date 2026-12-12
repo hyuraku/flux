@@ -35,7 +35,7 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock('../connection/SignalingClient', () => ({
-  SignalingClient: vi.fn(() => mocks.signalingClient),
+  SignalingClient: vi.fn(function () { return mocks.signalingClient; }),
 }));
 
 const CHUNK_SIZE = 128 * 1024;
@@ -102,12 +102,12 @@ async function connectAsSender(manager: TransferManager, files: File[]): Promise
 
 function stubPeerConnection(): void {
   const pc = createFakePeerConnection(channel);
-  const ctor = vi.fn(() => pc) as unknown as { lastInstance: typeof pc };
+  const ctor = vi.fn(function () { return pc; }) as unknown as { lastInstance: typeof pc };
   ctor.lastInstance = pc;
 
   vi.stubGlobal('RTCPeerConnection', ctor);
-  vi.stubGlobal('RTCSessionDescription', vi.fn((init: unknown) => init));
-  vi.stubGlobal('RTCIceCandidate', vi.fn((init: unknown) => init));
+  vi.stubGlobal('RTCSessionDescription', vi.fn(function (init: unknown) { return init; }));
+  vi.stubGlobal('RTCIceCandidate', vi.fn(function (init: unknown) { return init; }));
 }
 
 describe('送信バックプレッシャ (TransferManager -> WebRTCConnection)', () => {

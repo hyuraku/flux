@@ -35,13 +35,13 @@ const mockDataChannel = {
 };
 
 // グローバルモック設定
-vi.stubGlobal('RTCPeerConnection', vi.fn().mockImplementation(() => {
+vi.stubGlobal('RTCPeerConnection', vi.fn().mockImplementation(function () {
   mockPeerConnection.createDataChannel.mockReturnValue(mockDataChannel);
   return mockPeerConnection;
 }));
 
-vi.stubGlobal('RTCSessionDescription', vi.fn().mockImplementation((init) => init));
-vi.stubGlobal('RTCIceCandidate', vi.fn().mockImplementation((init) => init));
+vi.stubGlobal('RTCSessionDescription', vi.fn().mockImplementation(function (init) { return init; }));
+vi.stubGlobal('RTCIceCandidate', vi.fn().mockImplementation(function (init) { return init; }));
 
 describe('WebRTCConnection', () => {
   let connection: WebRTCConnection;

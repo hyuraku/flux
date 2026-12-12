@@ -13,7 +13,7 @@ const mockSocket = {
 };
 
 vi.mock('partysocket', () => ({
-  default: vi.fn().mockImplementation(() => {
+  default: vi.fn().mockImplementation(function () {
     // 接続成功をシミュレート
     setTimeout(() => {
       mockSocket.onopen?.();
