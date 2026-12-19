@@ -6,7 +6,7 @@ export default defineConfig({
   plugins: [react()],
   resolve: {
     alias: {
-      '@': resolve(__dirname, './src/client'),
+      '@': resolve(import.meta.dirname, './src/client'),
     },
   },
   test: {

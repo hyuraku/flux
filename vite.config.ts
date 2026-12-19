@@ -20,17 +20,25 @@ export default defineConfig(({ command }) => {
     base: process.env.GITHUB_PAGES ? '/flux/' : '/',
     resolve: {
       alias: {
-        '@': resolve(__dirname, './src/client'),
+        '@': resolve(import.meta.dirname, './src/client'),
       },
     },
     build: {
       target: 'es2022',
       minify: 'terser',
-      rollupOptions: {
+      rolldownOptions: {
         output: {
-          manualChunks: {
-            vendor: ['react', 'react-dom'],
-            state: ['zustand'],
+          codeSplitting: {
+            groups: [
+              {
+                name: 'vendor',
+                test: /node_modules[\\/](react|react-dom)/,
+              },
+              {
+                name: 'state',
+                test: /node_modules[\\/]zustand/,
+              },
+            ],
           },
         },
       },
