@@ -8,7 +8,7 @@ declare module '*.css' {
 
 // Environment variables
 interface ImportMetaEnv {
-  readonly VITE_PARTYKIT_HOST?: string;
+  readonly VITE_SIGNALING_HOST?: string;
   readonly VITE_TURN_SERVER?: string;
   readonly VITE_ENABLE_ENCRYPTION?: string;
 }

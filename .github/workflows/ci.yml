@@ -34,7 +34,7 @@ jobs:
         run: npm run build
         env:
           GITHUB_PAGES: true
-          VITE_PARTYKIT_HOST: ${{ vars.VITE_PARTYKIT_HOST || 'localhost:1999' }}
+          VITE_SIGNALING_HOST: ${{ vars.VITE_SIGNALING_HOST || 'localhost:1999' }}
 
       - name: Build signaling server
         run: npm run signaling:build
