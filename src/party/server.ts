@@ -1,4 +1,11 @@
-import type * as Party from 'partykit/server';
+import {
+  Server,
+  getServerByName,
+  routePartykitRequest,
+  type Connection,
+  type ConnectionContext,
+  type WSMessage,
+} from 'partyserver';
 import { CodeManager } from './CodeManager';
 import {
   CROSS_ROOM_RATE_LIMIT,
@@ -24,7 +31,7 @@ const codeManager = new CodeManager();
  * ルーム横断のペアリング試行リミッター。
  *
  * このインスタンスを触るのは RATE_LIMITER_ROOM_ID のルームだけ（onRequest 経由）。
- * PartyKit はペアリングコードごとに別ルーム＝別インスタンスになるため、
+ * ペアリングコードごとに別ルーム＝別インスタンスになるため、
  * 転送ルームのローカルな Map ではルームを跨いだコード列挙を止められない。
  * 全ルームからの判定を1つの予約ルームに集約することで、
  * 接続を張り直しても・ルームを変えても同じ接続元は同じ枠を消費する。
@@ -72,13 +79,11 @@ function isNonEmptyString(value: unknown): value is string {
 /**
  * リクエストがクライアント（インターネット側）から来たものかどうか。
  *
- * 本番では Cloudflare が cf-connecting-ip を必ず付ける。ルーム間の内部fetchは
+ * 外部からのリクエストには Cloudflare が cf-connecting-ip を必ず付ける
+ * （ローカルの開発サーバーも 127.0.0.1 などを付ける）。ルーム間の内部fetchは
  * server.ts が組み立てた Request なのでこれらのヘッダを持たない。
- *
- * 注意: `partykit dev` はローカルの外部リクエストにもこれらを付けないため、
- * この判定が効くのは Cloudflare 上（本番）だけ。
  */
-function isExternallyOriginated(req: Party.Request): boolean {
+function isExternallyOriginated(req: Request): boolean {
   return (
     req.headers.get('cf-connecting-ip') !== null ||
     req.headers.get('x-forwarded-for') !== null
@@ -92,7 +97,19 @@ function jsonResponse(body: RateLimiterResponse): Response {
   });
 }
 
-export default class TransferServer implements Party.Server {
+export interface Env {
+  // バインディング名がそのまま URL の /parties/main/:room になる。
+  // partysocket の既定が main なので、名前を変えるとクライアントが繋がらなくなる。
+  Main: DurableObjectNamespace<TransferServer>;
+}
+
+/**
+ * ペアリングコードごとに 1 インスタンスできる転送ルーム。
+ *
+ * ピアとロックはメモリ上にしか無いので、hibernate は有効にしない
+ * （休止するとメモリが消え、つながったままの接続が未参加扱いになる）。
+ */
+export class TransferServer extends Server<Env> {
   private peers: Map<string, PeerInfo> = new Map();
   private locks: Map<string, ConnectionLock> = new Map();
   // 接続ID → ルーム横断レート制限のキー（接続元IP、取れなければ接続ID）
@@ -100,10 +117,8 @@ export default class TransferServer implements Party.Server {
   // IPヘッダ欠落の警告はルームにつき1回だけ（接続ごとに出すとログが埋まる）
   private warnedMissingClientIp = false;
 
-  constructor(readonly room: Party.Room) {}
-
-  onConnect(conn: Party.Connection, ctx?: Party.ConnectionContext) {
-    const roomId = this.room.id;
+  onConnect(conn: Connection, ctx?: ConnectionContext) {
+    const roomId = this.name;
 
     // リミッタールームは内部fetch専用。WebSocketは受け付けない。
     if (this.isRateLimiterRoom()) {
@@ -117,7 +132,7 @@ export default class TransferServer implements Party.Server {
     // （onMessage には ConnectionContext が渡ってこないため）
     const clientIp = extractClientIp(ctx);
     if (clientIp === null && !this.warnedMissingClientIp) {
-      // partykit dev などIPヘッダの無い環境。接続IDで代用するため
+      // IPヘッダの無い環境。接続IDで代用するため
       // ルーム横断の制限は事実上効かない（張り直せば別キーになる）。
       this.warnedMissingClientIp = true;
       console.warn(
@@ -127,7 +142,7 @@ export default class TransferServer implements Party.Server {
     this.rateLimitKeys.set(conn.id, normalizeRateLimitKey(clientIp ?? conn.id));
 
     // ルーム内のピア数制限（最大2）
-    const connectionCount = [...this.room.getConnections()].length;
+    const connectionCount = [...this.getConnections()].length;
     if (connectionCount > 2) {
       this.sendError(conn, 'ROOM_FULL', 'This transfer room is full');
       conn.close();
@@ -135,8 +150,8 @@ export default class TransferServer implements Party.Server {
     }
   }
 
-  onClose(conn: Party.Connection) {
-    const roomId = this.room.id;
+  onClose(conn: Connection) {
+    const roomId = this.name;
     console.log(`[${roomId}] Peer disconnected: ${conn.id}`);
 
     this.rateLimitKeys.delete(conn.id);
@@ -159,7 +174,7 @@ export default class TransferServer implements Party.Server {
     }
   }
 
-  async onMessage(message: string, sender: Party.Connection) {
+  async onMessage(sender: Connection, message: WSMessage) {
     // リミッタールームはシグナリングを一切扱わない
     if (this.isRateLimiterRoom()) {
       sender.close();
@@ -169,7 +184,8 @@ export default class TransferServer implements Party.Server {
     let parsed: unknown;
 
     try {
-      parsed = JSON.parse(message);
+      // バイナリは扱わない。undefined のまま下の形式チェックで弾く
+      parsed = typeof message === 'string' ? JSON.parse(message) : undefined;
     } catch {
       this.sendError(sender, 'INVALID_MESSAGE', 'Invalid message format');
       return;
@@ -343,12 +359,12 @@ export default class TransferServer implements Party.Server {
    * リミッタールーム（RATE_LIMITER_ROOM_ID）だけが、他のルームからの
    * レート制限判定リクエストを受け付ける。他のルームでは 404 を返す。
    */
-  async onRequest(req: Party.Request): Promise<Response> {
+  async onRequest(req: Request): Promise<Response> {
     if (!this.isRateLimiterRoom()) {
       return new Response('Not found', { status: 404 });
     }
 
-    // PartyKit のルームURLは公開されているので、外から直接叩かれると
+    // ルームURLは公開されているので、外から直接叩かれると
     // 任意のIPをロックアウトさせたり（record_failure）、自分のロックアウトを
     // 解除したり（record_success）できてしまう。
     // 転送ルームからの内部fetchは自分で組み立てた Request なので
@@ -407,7 +423,7 @@ export default class TransferServer implements Party.Server {
   }
 
   private isRateLimiterRoom(): boolean {
-    return this.room.id === RATE_LIMITER_ROOM_ID;
+    return this.name === RATE_LIMITER_ROOM_ID;
   }
 
   /**
@@ -423,20 +439,12 @@ export default class TransferServer implements Party.Server {
     action: RateLimiterAction,
     key: string
   ): Promise<RateLimiterResponse | null> {
-    const parties = this.room.context?.parties;
-    const mainParty = parties?.main;
-
-    if (!mainParty) {
-      console.warn(
-        '[rate-limiter] parties.main is unavailable; skipping cross-room rate limit'
-      );
-      return null;
-    }
-
     const payload: RateLimiterRequest = { action, key };
 
     try {
-      const response = await mainParty.get(RATE_LIMITER_ROOM_ID).fetch({
+      const limiter = await getServerByName(this.env.Main, RATE_LIMITER_ROOM_ID);
+      // ホスト名は宛先に影響しない（部屋は getServerByName で決まっている）
+      const response = await limiter.fetch('http://rate-limiter/', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -462,8 +470,8 @@ export default class TransferServer implements Party.Server {
   /**
    * コード生成（Receiver用）
    */
-  private handleGenerateCode(sender: Party.Connection) {
-    const roomId = this.room.id;
+  private handleGenerateCode(sender: Connection) {
+    const roomId = this.name;
 
     // 既に別の接続が receiver として登録済みなら乗っ取らせない
     // （同じ接続からの再送は冪等に扱う）
@@ -494,7 +502,7 @@ export default class TransferServer implements Party.Server {
    * ルーム参加（Sender用）
    */
   private async handleJoinRoom(
-    sender: Party.Connection,
+    sender: Connection,
     code: string,
     role: Role,
     localRateKey: string,
@@ -540,8 +548,8 @@ export default class TransferServer implements Party.Server {
 
     // コード検証
     // codeManager は全ルーム共有なので、別ルームで有効なコードでも
-    // このルームには入れないよう room.id との一致も要求する。
-    if (code !== this.room.id || !codeManager.validateCode(code)) {
+    // このルームには入れないようルーム名との一致も要求する。
+    if (code !== this.name || !codeManager.validateCode(code)) {
       codeManager.recordFailedAttempt(localRateKey);
       await this.callRateLimiter('record_failure', crossRoomRateKey);
       this.sendError(sender, 'INVALID_CODE', 'Invalid or expired code');
@@ -573,13 +581,13 @@ export default class TransferServer implements Party.Server {
       timestamp: Date.now(),
     };
 
-    this.room.broadcast(JSON.stringify(response));
+    this.broadcast(JSON.stringify(response));
   }
 
   /**
    * iOS用接続ロック
    */
-  private handleLockConnection(sender: Party.Connection, peerId: string) {
+  private handleLockConnection(sender: Connection, peerId: string) {
     const peer = this.peers.get(sender.id);
     if (!peer) {
       this.sendError(
@@ -604,7 +612,7 @@ export default class TransferServer implements Party.Server {
     // ロックIDは reconnect_with_lock でそのまま接続の引き継ぎに使われるので、
     // 推測されると他人の接続を乗っ取られる。Math.random() や時刻を混ぜた文字列は
     // 予測可能なので、CSPRNG 由来の UUID を使う
-    // （PartyKit = Cloudflare Workers / Node 19+ の両方で利用できる）。
+    // （Cloudflare Workers / Node 19+ の両方で利用できる）。
     // 値をパースしている箇所は無いので接頭辞は付けない。
     const lockId = crypto.randomUUID();
     const expiresAt = Date.now() + 5 * 60 * 1000; // 5分後
@@ -626,7 +634,7 @@ export default class TransferServer implements Party.Server {
   /**
    * ロックIDで再接続
    */
-  private handleReconnectWithLock(sender: Party.Connection, lockId: string) {
+  private handleReconnectWithLock(sender: Connection, lockId: string) {
     const lock = this.locks.get(lockId);
 
     if (!lock) {
@@ -670,7 +678,7 @@ export default class TransferServer implements Party.Server {
    * 転送状態をブロードキャスト
    */
   private broadcastStatus(
-    sender: Party.Connection,
+    sender: Connection,
     data: { status: TransferStatus; progress: number; speed: number }
   ) {
     this.broadcastExcept(sender.id, {
@@ -704,7 +712,7 @@ export default class TransferServer implements Party.Server {
    * 条件を満たさない場合は転送せず、送信元にだけエラーを返す。
    */
   private relayToPeer(
-    sender: Party.Connection,
+    sender: Connection,
     requiredFromRole: Role | null,
     targetPeerId: string,
     payload: Record<string, unknown>
@@ -755,7 +763,7 @@ export default class TransferServer implements Party.Server {
     payload: Record<string, unknown>,
     fromPeerId: string
   ) {
-    const connections = [...this.room.getConnections()];
+    const connections = [...this.getConnections()];
     const target = connections.find((conn) => conn.id === targetId);
 
     if (target) {
@@ -766,14 +774,14 @@ export default class TransferServer implements Party.Server {
   /**
    * メッセージ送信
    */
-  private send(conn: Party.Connection, message: ServerMessage) {
+  private send(conn: Connection, message: ServerMessage) {
     conn.send(JSON.stringify(message));
   }
 
   /**
    * エラー送信
    */
-  private sendError(conn: Party.Connection, code: ErrorCode, message: string) {
+  private sendError(conn: Connection, code: ErrorCode, message: string) {
     this.send(conn, { type: 'error', code, message });
   }
 
@@ -781,7 +789,7 @@ export default class TransferServer implements Party.Server {
    * 特定のピア以外にブロードキャスト
    */
   private broadcastExcept(excludeId: string, message: ServerMessage) {
-    const connections = [...this.room.getConnections()];
+    const connections = [...this.getConnections()];
     for (const conn of connections) {
       if (conn.id !== excludeId) {
         this.send(conn, message);
@@ -789,3 +797,14 @@ export default class TransferServer implements Party.Server {
     }
   }
 }
+
+export default {
+  async fetch(request, env) {
+    const response = await routePartykitRequest(request, env, {
+      // ルームへの HTTP はルーム間の内部fetch専用で、それはここを通らない。
+      // 外からの分は Durable Object を起こさずに断る。
+      onBeforeRequest: () => new Response('Not found', { status: 404 }),
+    });
+    return response ?? new Response('Not found', { status: 404 });
+  },
+} satisfies ExportedHandler<Env>;

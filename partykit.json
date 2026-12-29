@@ -1,6 +1,0 @@
-{
-  "$schema": "https://www.partykit.io/schema.json",
-  "name": "flux",
-  "main": "src/party/server.ts",
-  "compatibilityDate": "2024-01-01"
-}

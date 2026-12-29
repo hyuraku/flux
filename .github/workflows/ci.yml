@@ -25,7 +25,7 @@ jobs:
         run: npm ci
 
       - name: Type check
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
       - name: Run tests
         run: npm test -- --run
@@ -35,6 +35,9 @@ jobs:
         env:
           GITHUB_PAGES: true
           VITE_PARTYKIT_HOST: ${{ vars.VITE_PARTYKIT_HOST || 'localhost:1999' }}
+
+      - name: Build signaling server
+        run: npm run signaling:build
 
   # Dependabot の PR を、上の CI ジョブがすべて通ったあとに条件付きでマージする。
   # needs で CI の成功を前提にしているので、ブランチ保護（無料プランの private repo では使えない）に頼らない。

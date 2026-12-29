@@ -1,4 +1,4 @@
-import type * as Party from 'partykit/server';
+import type { ConnectionContext } from 'partyserver';
 import type { RateLimitConfig } from './CodeManager';
 
 /**
@@ -48,7 +48,7 @@ export const CROSS_ROOM_RATE_LIMIT: RateLimitConfig = {
  * 接続元IPをヘッダから取り出す。
  *
  * `cf-connecting-ip` だけを見る。これは Cloudflare が付与するヘッダで、
- * クライアントからは詐称できない。本番（PartyKit = Cloudflare Workers）では
+ * クライアントからは詐称できない。本番（Cloudflare Workers）では
  * 必ず付くので、これで足りる。
  *
  * `x-forwarded-for` は**あえて見ない**。先頭の値はクライアントが自由に
@@ -57,10 +57,10 @@ export const CROSS_ROOM_RATE_LIMIT: RateLimitConfig = {
  * - 他人のIPを名乗ってその利用者を巻き添えでロックアウトする
  * の両方の経路になる。取れないなら制限のキーとして使わない方が安全。
  *
- * 取れなければ null（`partykit dev` などヘッダの無い環境）。
+ * 取れなければ null（ヘッダの無い環境）。
  * 呼び出し側は接続IDにフォールバックする。
  */
-export function extractClientIp(ctx?: Party.ConnectionContext): string | null {
+export function extractClientIp(ctx?: ConnectionContext): string | null {
   const headers = ctx?.request?.headers;
   if (!headers || typeof headers.get !== 'function') {
     return null;
