@@ -103,6 +103,8 @@ class FakeRoom {
     }
   });
 
+  readonly storage = { deleteAll: vi.fn(async () => {}) };
+
   constructor(readonly id: string) {}
 
   getConnections(): FakeConnection[] {
@@ -795,7 +797,7 @@ describe('TransferServer', () => {
       const locked = receivedOfType(sender, 'connection_locked')[0];
 
       // 実際の切断で peers から消える
-      server.onClose(sender.asConnection());
+      await server.onClose(sender.asConnection());
 
       const reconnected = connect('sender-reconnected');
       await send(reconnected, { type: 'reconnect_with_lock', lockId: locked.lockId });
@@ -821,6 +823,38 @@ describe('TransferServer', () => {
         type: 'error',
         code: 'INVALID_MESSAGE',
       });
+    });
+  });
+
+  describe('ルームの後始末', () => {
+    function disconnect(harness: Harness, conn: FakeConnection) {
+      harness.room.connections = harness.room.connections.filter((c) => c !== conn);
+      return harness.server.onClose(conn.asConnection());
+    }
+
+    it('誰か残っている間はstorageを消さず、最後の接続が閉じたら消す', async () => {
+      const { receiver, sender, ...harness } = await createPairedRoom();
+
+      await disconnect(harness, sender);
+      expect(harness.room.storage.deleteAll).not.toHaveBeenCalled();
+
+      await disconnect(harness, receiver);
+      expect(harness.room.storage.deleteAll).toHaveBeenCalledOnce();
+    });
+
+    it('全員が抜けたコードには、もう参加できない', async () => {
+      const { receiver, sender, ...harness } = await createPairedRoom();
+      await disconnect(harness, sender);
+      await disconnect(harness, receiver);
+
+      const late = harness.connect('late');
+      await harness.send(late, {
+        type: 'join_room',
+        code: harness.room.id,
+        role: 'sender',
+      });
+
+      expect(lastMessage(late)).toMatchObject({ type: 'error', code: 'INVALID_CODE' });
     });
   });
 

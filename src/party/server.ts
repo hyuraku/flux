@@ -150,7 +150,7 @@ export class TransferServer extends Server<Env> {
     }
   }
 
-  onClose(conn: Connection) {
+  async onClose(conn: Connection) {
     const roomId = this.name;
     console.log(`[${roomId}] Peer disconnected: ${conn.id}`);
 
@@ -171,6 +171,13 @@ export class TransferServer extends Server<Env> {
     // ルームが空になったらコードを無効化
     if (this.peers.size === 0) {
       codeManager.expireCode(roomId);
+    }
+
+    // PartyServer は部屋の名前を storage に 1 行書く。コードは使い捨てなので、
+    // 誰もいなくなったら消す（消さないと使われた部屋の数だけ残り続ける）。
+    const isEmpty = [...this.getConnections()].every((other) => other.id === conn.id);
+    if (isEmpty) {
+      await this.ctx.storage.deleteAll();
     }
   }
 
