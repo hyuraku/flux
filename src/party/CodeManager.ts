@@ -56,7 +56,7 @@ const CODE_EXPIRY_MS = 5 * 60 * 1000; // 5分（セキュリティ強化のた�
 /**
  * 追跡キー数の既定上限。
  *
- * このクラスの Map は Durable Object（PartyKit のルーム）のメモリ上にあり、
+ * このクラスの Map は Durable Object（PartyServer のルーム）のメモリ上にあり、
  * 1インスタンスあたりのメモリは 128MB 程度しかない。
  * 1キーあたり数百バイト見積もりで 10,000 キー ≒ 数MB に収まるので、
  * ルーム横断リミッター（全ルーム分のIPが1インスタンスに集まる）でも
@@ -105,14 +105,14 @@ export class CodeManager {
    * コードを登録
    *
    * NOTE: ペアリングコードはクライアントが CSPRNG で生成し
-   * （client/utils/codeGenerator）、そのまま PartyKit のルーム ID として使う
+   * （client/utils/codeGenerator）、そのままルーム ID として使う
    * （server.ts の handleGenerateCode 参照）。このため以前サーバ側にあった
    * generateCode / generateRandomCode は未使用となり削除した。
    *
    * 既知の制約（コード列挙）: コード空間は 10^6・有効期限は5分のため、
    * アクティブなコードを総当たりで探す攻撃を完全には防げない。
    * このクラスの制限を接続IDでキーにしたままだと接続を張り直すだけで回避でき、
-   * PartyKit のルームはコードごとに別インスタンスなのでルームを跨いだ列挙にも
+   * ルームはコードごとに別インスタンスなのでルームを跨いだ列挙にも
    * 効かない。そのため server.ts では接続元IPをキーにした専用ルーム
    * （rateLimit.ts の RATE_LIMITER_ROOM_ID）へ問い合わせる中央リミッターを
    * 併用し、このクラスの接続IDキーの制限は多重防御として残している。

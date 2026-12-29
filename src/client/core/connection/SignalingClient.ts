@@ -22,29 +22,29 @@ export interface SignalingEvent {
 export type SignalingEventHandler = (event: SignalingEvent) => void;
 
 /**
- * PartyKit シグナリングサーバのホストを解決する。
+ * シグナリングサーバのホストを解決する。
  *
  * 本番ビルドでホストが未設定のまま `localhost:1999` に黙ってフォールバック
  * すると、接続できないのにエラーも出ない状態になる。そのため本番では明示的に
  * 例外を投げて「気づける」ようにする（dev のみ localhost をデフォルトにする）。
  */
-function resolvePartyKitHost(): string {
+function resolveSignalingHost(): string {
   const env = (import.meta as ImportMeta & {
-    env?: { VITE_PARTYKIT_HOST?: string; DEV?: boolean };
+    env?: { VITE_SIGNALING_HOST?: string; DEV?: boolean };
   }).env;
 
-  const configured = env?.VITE_PARTYKIT_HOST?.trim();
+  const configured = env?.VITE_SIGNALING_HOST?.trim();
   if (configured) {
     return configured;
   }
 
   if (env?.DEV) {
-    // ローカル開発用デフォルト（npx partykit dev）
+    // ローカル開発用デフォルト（npm run signaling:dev）
     return 'localhost:1999';
   }
 
   throw new Error(
-    'VITE_PARTYKIT_HOST is not set. The signaling server host must be ' +
+    'VITE_SIGNALING_HOST is not set. The signaling server host must be ' +
       'configured at build time for production deployments.'
   );
 }
@@ -73,7 +73,7 @@ export class SignalingClient {
   private host: string;
 
   constructor(host?: string) {
-    this.host = host ?? resolvePartyKitHost();
+    this.host = host ?? resolveSignalingHost();
   }
 
   get isConnected(): boolean {

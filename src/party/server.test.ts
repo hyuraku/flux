@@ -1,10 +1,40 @@
 import { describe, it, expect, vi } from 'vitest';
-import type * as Party from 'partykit/server';
-import TransferServer from './server';
+import type { Connection, ConnectionContext } from 'partyserver';
+import { TransferServer, type Env } from './server';
 import { CROSS_ROOM_RATE_LIMIT, RATE_LIMITER_ROOM_ID } from './rateLimit';
 
 /**
- * Party.Connection の最小テストダブル
+ * partyserver のテストダブル。
+ *
+ * 本物は `cloudflare:workers` を読み込むので Node では動かない。
+ * Server は部屋名・接続一覧・broadcast を FakeRoom へ、
+ * getServerByName は FakeLimiterNetwork へ流すだけにしてある。
+ */
+vi.mock('partyserver', () => ({
+  Server: class {
+    constructor(
+      readonly ctx: FakeRoom,
+      readonly env: Env
+    ) {}
+    get name() {
+      return this.ctx.id;
+    }
+    getConnections() {
+      return this.ctx.getConnections();
+    }
+    broadcast(message: string) {
+      this.ctx.broadcast(message);
+    }
+  },
+  getServerByName: async (
+    namespace: { get: (name: string) => unknown },
+    name: string
+  ) => namespace.get(name),
+  routePartykitRequest: vi.fn(),
+}));
+
+/**
+ * Connection の最小テストダブル
  */
 class FakeConnection {
   send = vi.fn<(message: string) => void>();
@@ -12,26 +42,26 @@ class FakeConnection {
 
   constructor(readonly id: string) {}
 
-  asConnection(): Party.Connection {
-    return this as unknown as Party.Connection;
+  asConnection(): Connection {
+    return this as unknown as Connection;
   }
 }
 
 /**
- * Party.ConnectionContext の最小テストダブル。
- * ip を渡さない場合はヘッダ無し（partykit dev 相当）になる。
+ * ConnectionContext の最小テストダブル。
+ * ip を渡さない場合はヘッダ無しになる。
  */
-function connectionContext(ip?: string): Party.ConnectionContext | undefined {
+function connectionContext(ip?: string): ConnectionContext | undefined {
   if (ip === undefined) {
     return undefined;
   }
   return {
     request: { headers: new Headers({ 'cf-connecting-ip': ip }) },
-  } as unknown as Party.ConnectionContext;
+  } as unknown as ConnectionContext;
 }
 
 /**
- * `room.context.parties` のテストダブル。
+ * リミッタールームへ届く `env.Main` のテストダブル。
  *
  * fetch を実際にリミッタールームの TransferServer#onRequest へ流すので、
  * ルームを跨いだ試行が本当に1か所（リミッタールーム）に集まることを検証できる。
@@ -41,34 +71,31 @@ class FakeLimiterNetwork {
   readonly server: TransferServer;
 
   /** テストから差し替えて fetch の失敗を再現できるようにしておく */
-  fetch = vi.fn(async (init: RequestInit): Promise<Response> => {
-    return this.server.onRequest(
-      new Request('http://limiter/', init) as unknown as Party.Request
-    );
+  fetch = vi.fn(async (url: string, init: RequestInit): Promise<Response> => {
+    return this.server.onRequest(new Request(url, init));
   });
 
   constructor() {
-    this.server = new TransferServer(this.room.asRoom());
+    this.server = createServer(this.room);
   }
 
-  asParties(): Party.Room['context']['parties'] {
+  asEnv(): Env {
     return {
-      main: {
-        get: (id: string) => {
-          expect(id).toBe(RATE_LIMITER_ROOM_ID);
-          return { fetch: this.fetch } as unknown as Party.Stub;
+      Main: {
+        get: (name: string) => {
+          expect(name).toBe(RATE_LIMITER_ROOM_ID);
+          return { fetch: this.fetch };
         },
       },
-    } as unknown as Party.Room['context']['parties'];
+    } as unknown as Env;
   }
 }
 
 /**
- * Party.Room の最小テストダブル
+ * 部屋（Durable Object の状態）の最小テストダブル
  */
 class FakeRoom {
   connections: FakeConnection[] = [];
-  context: Party.Room['context'] | undefined;
 
   broadcast = vi.fn((message: string) => {
     for (const conn of this.connections) {
@@ -76,19 +103,21 @@ class FakeRoom {
     }
   });
 
-  constructor(readonly id: string, limiter?: FakeLimiterNetwork) {
-    this.context = limiter
-      ? ({ parties: limiter.asParties() } as Party.Room['context'])
-      : undefined;
-  }
+  readonly storage = { deleteAll: vi.fn(async () => {}) };
+
+  constructor(readonly id: string) {}
 
   getConnections(): FakeConnection[] {
     return this.connections;
   }
+}
 
-  asRoom(): Party.Room {
-    return this as unknown as Party.Room;
-  }
+/** limiter を省略すると `env.Main` の無い（リミッターに届かない）部屋になる */
+function createServer(room: FakeRoom, limiter?: FakeLimiterNetwork): TransferServer {
+  return new TransferServer(
+    room as unknown as DurableObjectState,
+    limiter?.asEnv() ?? ({} as Env)
+  );
 }
 
 // モジュールレベルの codeManager は全テストで共有されるため、
@@ -120,8 +149,8 @@ interface HarnessOptions {
 }
 
 function createHarness(options: HarnessOptions = {}): Harness {
-  const room = new FakeRoom(nextRoomId(), options.limiter);
-  const server = new TransferServer(room.asRoom());
+  const room = new FakeRoom(nextRoomId());
+  const server = createServer(room, options.limiter);
 
   return {
     room,
@@ -133,10 +162,10 @@ function createHarness(options: HarnessOptions = {}): Harness {
       return conn;
     },
     async send(conn: FakeConnection, message: unknown) {
-      await server.onMessage(JSON.stringify(message), conn.asConnection());
+      await server.onMessage(conn.asConnection(), JSON.stringify(message));
     },
     async sendRaw(conn: FakeConnection, raw: string) {
-      await server.onMessage(raw, conn.asConnection());
+      await server.onMessage(conn.asConnection(), raw);
     },
   };
 }
@@ -295,6 +324,21 @@ describe('TransferServer', () => {
       });
     });
 
+    it('バイナリのメッセージはINVALID_MESSAGEを返す', async () => {
+      const { server, connect } = createHarness();
+      const conn = connect('client');
+
+      await server.onMessage(
+        conn.asConnection(),
+        new TextEncoder().encode(JSON.stringify({ type: 'generate_code' })).buffer
+      );
+
+      expect(lastMessage(conn)).toMatchObject({
+        type: 'error',
+        code: 'INVALID_MESSAGE',
+      });
+    });
+
     it('nullを渡しても例外を投げずINVALID_MESSAGEを返す', async () => {
       const { connect, sendRaw } = createHarness();
       const conn = connect('peer');
@@ -409,12 +453,12 @@ describe('TransferServer', () => {
       const outsider = new FakeConnection(`${room.id}-outsider`);
       room.connections.push(outsider);
       await server.onMessage(
+        outsider.asConnection(),
         JSON.stringify({
           type: 'webrtc_answer',
           targetPeerId: receiver.id,
           sdp: 'rogue-sdp',
-        }),
-        outsider.asConnection()
+        })
       );
 
       expect(receivedOfType(receiver, 'webrtc_answer')).toHaveLength(0);
@@ -432,12 +476,12 @@ describe('TransferServer', () => {
       const outsider = new FakeConnection(`${room.id}-outsider`);
       room.connections.push(outsider);
       await server.onMessage(
+        outsider.asConnection(),
         JSON.stringify({
           type: 'ice_candidate',
           targetPeerId: receiver.id,
           candidate: 'rogue-candidate',
-        }),
-        outsider.asConnection()
+        })
       );
 
       expect(receivedOfType(receiver, 'ice_candidate')).toHaveLength(0);
@@ -455,13 +499,13 @@ describe('TransferServer', () => {
       const outsider = new FakeConnection(`${room.id}-outsider`);
       room.connections.push(outsider);
       await server.onMessage(
+        outsider.asConnection(),
         JSON.stringify({
           type: 'transfer_status',
           status: 'transferring',
           progress: 10,
           speed: 10,
-        }),
-        outsider.asConnection()
+        })
       );
 
       expect(receivedOfType(receiver, 'peer_status')).toHaveLength(0);
@@ -656,8 +700,8 @@ describe('TransferServer', () => {
       room.connections.push(outsider);
 
       await server.onMessage(
-        JSON.stringify({ type: 'lock_connection', peerId: outsider.id }),
-        outsider.asConnection()
+        outsider.asConnection(),
+        JSON.stringify({ type: 'lock_connection', peerId: outsider.id })
       );
 
       expect(receivedOfType(outsider, 'connection_locked')).toHaveLength(0);
@@ -753,7 +797,7 @@ describe('TransferServer', () => {
       const locked = receivedOfType(sender, 'connection_locked')[0];
 
       // 実際の切断で peers から消える
-      server.onClose(sender.asConnection());
+      await server.onClose(sender.asConnection());
 
       const reconnected = connect('sender-reconnected');
       await send(reconnected, { type: 'reconnect_with_lock', lockId: locked.lockId });
@@ -779,6 +823,38 @@ describe('TransferServer', () => {
         type: 'error',
         code: 'INVALID_MESSAGE',
       });
+    });
+  });
+
+  describe('ルームの後始末', () => {
+    function disconnect(harness: Harness, conn: FakeConnection) {
+      harness.room.connections = harness.room.connections.filter((c) => c !== conn);
+      return harness.server.onClose(conn.asConnection());
+    }
+
+    it('誰か残っている間はstorageを消さず、最後の接続が閉じたら消す', async () => {
+      const { receiver, sender, ...harness } = await createPairedRoom();
+
+      await disconnect(harness, sender);
+      expect(harness.room.storage.deleteAll).not.toHaveBeenCalled();
+
+      await disconnect(harness, receiver);
+      expect(harness.room.storage.deleteAll).toHaveBeenCalledOnce();
+    });
+
+    it('全員が抜けたコードには、もう参加できない', async () => {
+      const { receiver, sender, ...harness } = await createPairedRoom();
+      await disconnect(harness, sender);
+      await disconnect(harness, receiver);
+
+      const late = harness.connect('late');
+      await harness.send(late, {
+        type: 'join_room',
+        code: harness.room.id,
+        role: 'sender',
+      });
+
+      expect(lastMessage(late)).toMatchObject({ type: 'error', code: 'INVALID_CODE' });
     });
   });
 
@@ -910,7 +986,7 @@ describe('TransferServer', () => {
       expect(receivedOfType(sender, 'error')).toHaveLength(0);
     });
 
-    it('room.context が無い環境でもペアリングは続けられる（fail-open）', async () => {
+    it('env.Main が無い環境でもペアリングは続けられる（fail-open）', async () => {
       const sender = await pairSuccessfully(undefined, nextIp());
 
       expect(receivedOfType(sender, 'peer_joined')).toHaveLength(1);
@@ -918,12 +994,12 @@ describe('TransferServer', () => {
   });
 
   describe('リミッタールーム', () => {
-    function request(body: unknown, method = 'POST'): Party.Request {
+    function request(body: unknown, method = 'POST'): Request {
       return new Request('http://limiter/', {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: method === 'GET' ? undefined : JSON.stringify(body),
-      }) as unknown as Party.Request;
+      });
     }
 
     async function check(
@@ -951,8 +1027,8 @@ describe('TransferServer', () => {
       const conn = new FakeConnection('ws-client');
 
       await limiter.server.onMessage(
-        JSON.stringify({ type: 'generate_code' }),
-        conn.asConnection()
+        conn.asConnection(),
+        JSON.stringify({ type: 'generate_code' })
       );
 
       expect(conn.close).toHaveBeenCalled();
@@ -980,7 +1056,7 @@ describe('TransferServer', () => {
           'cf-connecting-ip': '203.0.113.200',
         },
         body: JSON.stringify({ action: 'record_failure', key }),
-      }) as unknown as Party.Request;
+      });
 
       expect((await limiter.server.onRequest(external)).status).toBe(404);
 
@@ -998,7 +1074,7 @@ describe('TransferServer', () => {
           'x-forwarded-for': '203.0.113.201',
         },
         body: JSON.stringify({ action: 'record_success', key: nextIp() }),
-      }) as unknown as Party.Request;
+      });
 
       expect((await limiter.server.onRequest(external)).status).toBe(404);
     });
@@ -1040,7 +1116,7 @@ describe('TransferServer', () => {
       const broken = new Request('http://limiter/', {
         method: 'POST',
         body: '{ not json',
-      }) as unknown as Party.Request;
+      });
       expect((await limiter.server.onRequest(broken)).status).toBe(400);
 
       expect((await limiter.server.onRequest(request({ action: 'check' }))).status).toBe(

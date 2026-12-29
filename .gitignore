@@ -8,8 +8,9 @@ build/
 # Vite
 *.local
 
-# PartyKit
-.partykit/
+# Cloudflare（ビルド結果・生成した型・ローカルの保存領域）
+.cloudflare/
+.wrangler/
 
 # Environment variables
 .env
