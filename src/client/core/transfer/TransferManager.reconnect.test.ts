@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { TransferManager } from './TransferManager';
+import { SIGNALING_RECONNECT_TIMEOUT_MS, TransferManager } from './TransferManager';
 
 // SignalingClient / WebRTCConnection のハンドラを捕捉して、
 // シグナリング断や WebRTC 接続をテストから起こせるようにする
@@ -133,9 +133,73 @@ describe('TransferManager の初期化失敗とシグナリング断', () => {
     });
   });
 
-  describe('データチャネルが開く前のシグナリング断', () => {
+  describe('相手を待っている受信側のシグナリング断', () => {
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      await manager.initializeAsReceiver();
+      expect(manager.currentStatus).toBe('waiting');
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('再接続したら同じ部屋に登録し直して待機に戻る', () => {
+      fireSignaling('disconnected');
+      expect(manager.currentStatus).toBe('connecting');
+
+      fireSignaling('reconnected');
+      expect(mocks.signalingClient.generateCode).toHaveBeenCalledTimes(2);
+      expect(manager.currentStatus).toBe('waiting');
+
+      vi.advanceTimersByTime(SIGNALING_RECONNECT_TIMEOUT_MS * 2);
+      expect(manager.currentStatus).toBe('waiting');
+      expect(errorEvents).toHaveLength(0);
+    });
+
+    it('再接続できないまま期限が過ぎたら失敗にする（期限は最初の切断から数える）', () => {
+      fireSignaling('disconnected');
+      vi.advanceTimersByTime(SIGNALING_RECONNECT_TIMEOUT_MS - 1);
+      // 再試行に失敗するたびに error と disconnected が届く
+      fireSignaling('error', { message: 'Connection error' });
+      fireSignaling('disconnected');
+      expect(manager.currentStatus).toBe('connecting');
+
+      vi.advanceTimersByTime(1);
+      expect(manager.currentStatus).toBe('error');
+      expect(errorEvents).toHaveLength(1);
+      expect(errorEvents[0].message).toContain('signaling server');
+      expect(mocks.signalingClient.disconnect).toHaveBeenCalled();
+    });
+
+    it('サーバーが返したエラーは待たずに失敗にする', () => {
+      fireSignaling('error', { type: 'error', code: 'ROOM_FULL', message: 'room is full' });
+
+      expect(manager.currentStatus).toBe('error');
+      expect(errorEvents).toEqual([{ message: 'room is full' }]);
+    });
+
+    it('再接続待ちの間に cancel したら期限のタイマーも残らない', () => {
+      fireSignaling('disconnected');
+      manager.cancel();
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(manager.currentStatus).toBe('cancelled');
+    });
+  });
+
+  it('送信側は相手が決まる前でも、シグナリング断を失敗にする', async () => {
+    await manager.initializeAsSender('123456', [new File(['abc'], 'a.txt')]);
+    fireSignaling('disconnected');
+
+    expect(manager.currentStatus).toBe('error');
+    expect(mocks.signalingClient.joinRoom).toHaveBeenCalledTimes(1);
+  });
+
+  describe('相手が決まった後、データチャネルが開く前のシグナリング断', () => {
     beforeEach(async () => {
       await manager.initializeAsReceiver();
+      fireSignaling('peer_joined', { role: 'sender', peerId: 'peer-1' });
     });
 
     it('disconnected は転送失敗として表に出す', () => {
