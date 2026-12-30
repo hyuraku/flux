@@ -38,6 +38,16 @@ export function ackTimeoutMs(fileSize: number): number {
   );
 }
 
+/**
+ * 相手を待っている受信側が、シグナリングの再接続を待つ時間。
+ * PartySocket は再試行を使い切っても知らせてくれないので、こちらで期限を切る。
+ * 全部が時間切れになる最長の場合（待ち 1 + 1.3 + 1.7 秒、接続 4 秒 × 3 回）に合わせた。
+ */
+export const SIGNALING_RECONNECT_TIMEOUT_MS = 16_000;
+
+const SIGNALING_LOST_MESSAGE =
+  'Lost the connection to the signaling server before pairing finished. Please try again.';
+
 export type TransferStatus =
   | 'idle'
   | 'connecting'
@@ -174,6 +184,8 @@ export class TransferManager {
   /** 転送開始（送信ループ / 能力通知）を 1 回に限定するためのフラグ。 */
   private transferStarted = false;
   private isCurrentFileCompressed = false;
+  /** シグナリングの再接続を待っている間だけ非 null。 */
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
   // --- 送信側: 能力交換と ACK 待ち ---
   private receiverCapabilities: ReceiverCapabilities | null = null;
@@ -336,20 +348,29 @@ export class TransferManager {
     });
 
     const cleanup5 = this.signaling.on('error', (event) => {
+      // code が付くのはサーバが返したエラーだけ。付かないものは接続の失敗で、
+      // PartySocket が再試行に失敗するたびに届く。
+      if (event.data?.code === undefined && this.waitForReconnect()) return;
+
       // サーバからの PEER_DISCONNECTED もここに来る。相手の「シグナリング」が
       // 落ちただけなので、データチャネルが開いた後なら転送には関係ない。
       this.handleSignalingFailure('Signaling error', event.data);
     });
 
     const cleanup6 = this.signaling.on('disconnected', () => {
-      this.handleSignalingFailure(
-        'Lost the connection to the signaling server before pairing finished. Please try again.'
-      );
+      if (this.waitForReconnect()) return;
+      this.handleSignalingFailure(SIGNALING_LOST_MESSAGE);
     });
 
     const cleanup7 = this.signaling.on('reconnected', () => {
-      // 再接続しても部屋への再登録はしない（理由は handleSignalingFailure 参照）。
-      console.warn('[flux] Signaling reconnected, but the room registration is gone.');
+      if (this.reconnectTimer === null) {
+        // 転送中の再接続。もうシグナリングは使わないので登録し直さない。
+        console.warn('[flux] Signaling reconnected, but the room registration is gone.');
+        return;
+      }
+      this.clearReconnectTimer();
+      this.signaling.generateCode();
+      this.setStatus('waiting');
     });
 
     this.cleanupFunctions.push(
@@ -378,15 +399,39 @@ export class TransferManager {
   }
 
   /**
-   * シグナリングの切断・エラーの扱いはフェーズで変わる。
+   * 相手を待っている受信側なら、PartySocket の再接続を待つことにして true を返す。
+   *
+   * コードは部屋の名前そのものなので、同じ部屋に戻って generate_code を送り直せば
+   * 同じコードで待ち続けられる。相手に伝えたコードを、一瞬の切断で無駄にしない。
+   */
+  private waitForReconnect(): boolean {
+    if (this.role !== 'receiver' || this.targetPeerId !== null) return false;
+
+    // 期限は最初の切断から数える。再試行の失敗では延ばさない。
+    if (this.reconnectTimer === null) {
+      this.setStatus('connecting');
+      this.reconnectTimer = setTimeout(() => {
+        this.reconnectTimer = null;
+        this.failTransfer(SIGNALING_LOST_MESSAGE);
+      }, SIGNALING_RECONNECT_TIMEOUT_MS);
+    }
+    return true;
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer === null) return;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+  }
+
+  /**
+   * waitForReconnect で待てないシグナリングの切断・エラー。扱いはフェーズで変わる。
    *
    * - データチャネルが開く前（ペアリング中）: 致命的として扱う。サーバは
-   *   onClose で peer を削除し相手にも PEER_DISCONNECTED を送っているので、
-   *   同じ部屋に戻る手段がない。receiver は generate_code で新しいコードしか
-   *   取れず、sender が join_room し直しても receiver 側は既に
-   *   RTCPeerConnection を作っている（webrtcCreated ガード）ため 2 度目の
-   *   offer を作らず、古い ICE のまま噛み合わない。そのため再登録は試みず、
-   *   ペアリング失敗としてユーザーにやり直してもらう。
+   *   onClose で peer を削除し、相手にも PEER_DISCONNECTED を送っている。
+   *   受信側はもう RTCPeerConnection を作って offer を出しているので、
+   *   登録し直しても古い ICE と噛み合わない。送信側はコードもファイルも
+   *   画面に残っていて、送信ボタンを押し直せば済む。
    * - データチャネルが開いた後: 転送自体はシグナリングを使わない。相手の
    *   シグナリングが落ちて届く PEER_DISCONNECTED も含めて無視し、転送の
    *   成否は WebRTC 側の disconnected / error だけで決める。
@@ -938,6 +983,13 @@ export class TransferManager {
 
   private setStatus(status: TransferStatus): void {
     this.status = status;
+    if (status === 'error') {
+      // 失敗した転送には戻れないので部屋から抜ける。残っていると、同じコードで
+      // 入り直した相手が、もう応答しないこちらを待って時間切れになる。
+      // データチャネルは、受信側の transfer_error を送り切るために閉じない。
+      this.clearReconnectTimer();
+      this.signaling.disconnect();
+    }
     this.emit({ type: 'status_change', data: { status } });
   }
 
@@ -978,6 +1030,7 @@ export class TransferManager {
     this.cleanupFunctions.forEach(fn => fn());
     this.cleanupFunctions = [];
     this.webrtc.destroy();
+    this.clearReconnectTimer();
     this.signaling.disconnect();
     this.chunkManager.reset();
     this.eventHandlers.clear();

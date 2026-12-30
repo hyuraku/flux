@@ -70,10 +70,15 @@ export function useTransfer(options: TransferOptions = {}): UseTransferReturn {
    * 初期化失敗を必ず UI に出す。TransferManager 側も error イベントを出すので
    * 二重に呼ばれ得るが、同じ値を入れるだけなので冪等。呼び出し側が await して
    * いる場合のために再スローする。
+   *
+   * 接続待ちの間に cancel / reset されると、その後始末でも reject が届く。
+   * 利用者が自分でやめたものなので、現役でない manager の失敗は表示しない。
    */
-  const failInit = useCallback((err: unknown, fallback: string): never => {
-    setStatus('error');
-    setError(err instanceof Error && err.message.length > 0 ? err.message : fallback);
+  const failInit = useCallback((manager: TransferManager, err: unknown, fallback: string): never => {
+    if (managerRef.current === manager) {
+      setStatus('error');
+      setError(err instanceof Error && err.message.length > 0 ? err.message : fallback);
+    }
     throw err;
   }, []);
 
@@ -87,7 +92,7 @@ export function useTransfer(options: TransferOptions = {}): UseTransferReturn {
       setCode(generatedCode);
       return generatedCode;
     } catch (err) {
-      return failInit(err, 'Could not start receiving.');
+      return failInit(manager, err, 'Could not start receiving.');
     }
   }, [createManager, failInit]);
 
@@ -99,12 +104,13 @@ export function useTransfer(options: TransferOptions = {}): UseTransferReturn {
     try {
       await manager.initializeAsSender(targetCode, files);
     } catch (err) {
-      failInit(err, 'Could not start the transfer.');
+      failInit(manager, err, 'Could not start the transfer.');
     }
   }, [createManager, failInit]);
 
   const cancel = useCallback(() => {
     managerRef.current?.cancel();
+    managerRef.current = null;
     setStatus('cancelled');
   }, []);
 

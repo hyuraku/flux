@@ -84,4 +84,38 @@ describe('App のエラー表示と再試行', () => {
     expect(screen.getByLabelText('Back to home')).toBeInTheDocument();
     expect(screen.queryByLabelText('Cancel transfer')).not.toBeInTheDocument();
   });
+
+  it('送信側の再試行はファイルを残したまま、新しいコードの入力に戻る', async () => {
+    const { container, rerender } = render(<App />);
+    fireEvent.click(screen.getByLabelText('Send files'));
+
+    for (let i = 0; i < 6; i++) {
+      fireEvent.change(screen.getByLabelText(`Digit ${i + 1}`), { target: { value: String(i) } });
+    }
+    fireEvent.change(container.querySelector('#file-input')!, {
+      target: { files: [new File(['abc'], 'photo.png')] },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Transfer files'));
+    });
+    expect(transfer.state.initializeAsSender).toHaveBeenCalledTimes(1);
+
+    transfer.state.status = 'transferring';
+    rerender(<App />);
+    transfer.state.status = 'error';
+    transfer.state.error = 'Connection lost';
+    rerender(<App />);
+    expect(screen.getByText(/enter its new code/)).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(screen.getByLabelText('Try the transfer again'));
+    });
+
+    // 切れた転送のコードはもう使えないので、同じコードでは送り直さない
+    expect(transfer.state.reset).toHaveBeenCalled();
+    expect(transfer.state.initializeAsSender).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Enter Code')).toBeInTheDocument();
+    expect(screen.getByLabelText('Digit 1')).toHaveValue('');
+    expect(screen.getByText('photo.png')).toBeInTheDocument();
+  });
 });

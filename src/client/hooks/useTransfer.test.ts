@@ -88,4 +88,26 @@ describe('useTransfer の初期化失敗', () => {
     expect(result.current.error).toBeNull();
     expect(result.current.status).not.toBe('error');
   });
+
+  it.each(['cancel', 'reset'] as const)(
+    '接続待ちに %s したら、中断による reject をエラーとして出さない',
+    async (stop) => {
+      let rejectInit: (error: Error) => void = () => {};
+      mocks.instance.initializeAsReceiver.mockImplementationOnce(
+        () => new Promise<string>((_, reject) => { rejectInit = reject; })
+      );
+
+      const { result } = renderHook(() => useTransfer());
+
+      await act(async () => {
+        const pending = result.current.initializeAsReceiver();
+        result.current[stop]();
+        rejectInit(new Error('Signaling connection was closed'));
+        await expect(pending).rejects.toThrow('Signaling connection was closed');
+      });
+
+      expect(result.current.status).toBe(stop === 'cancel' ? 'cancelled' : 'idle');
+      expect(result.current.error).toBeNull();
+    }
+  );
 });
