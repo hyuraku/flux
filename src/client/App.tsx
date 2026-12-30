@@ -127,35 +127,26 @@ function AppContent() {
   };
 
   /**
-   * 失敗した転送をやり直す。マネージャを捨てて同じ役割で張り直すだけで、
-   * 相手やコードの状態（期限切れ・部屋が満員など）はサーバが判断する。
-   * 失敗すれば再び error として表示されるだけなので、ここでは判定しない。
+   * 失敗した転送をやり直す。
+   *
+   * 受信側は新しいコードを取り直す。送信側は、切れた転送のコードがもう使えない
+   * （受信側は部屋を抜けていて、やり直すとコードが変わる）ので、同じコードでは
+   * 送り直さず、選んだファイルを残したままコードの入力に戻す。
    */
   const handleRetry = async () => {
-    if (role === 'receiver') {
-      reset();
-      setMode('receive');
-      try {
-        await initializeAsReceiver();
-      } catch (err) {
-        console.error('Failed to restart receiving:', err);
-      }
-      return;
-    }
+    reset();
 
-    const retryCode = digits.join('');
-    if (retryCode.length !== 6 || selectedFiles.length === 0) {
-      // 入力が失われている場合は送信画面からやり直してもらう。
-      reset();
+    if (role === 'sender') {
+      setDigits(['', '', '', '', '', '']);
       setMode('send');
       return;
     }
 
-    reset();
+    setMode('receive');
     try {
-      await initializeAsSender(retryCode, selectedFiles);
+      await initializeAsReceiver();
     } catch (err) {
-      console.error('Failed to restart transfer:', err);
+      console.error('Failed to restart receiving:', err);
     }
   };
 
@@ -587,9 +578,16 @@ function AppContent() {
               </div>
 
               {transferStatus === 'error' ? (
-                <p className="text-red-400 text-sm">
-                  {error || 'The transfer stopped unexpectedly.'}
-                </p>
+                <div className="space-y-2">
+                  <p className="text-red-400 text-sm">
+                    {error || 'The transfer stopped unexpectedly.'}
+                  </p>
+                  {role === 'sender' && (
+                    <p className="text-muted text-sm">
+                      Try again on the receiving device first, then enter its new code here.
+                    </p>
+                  )}
+                </div>
               ) : (
                 <TransferProgress
                   progress={progress.progress}

@@ -938,6 +938,12 @@ export class TransferManager {
 
   private setStatus(status: TransferStatus): void {
     this.status = status;
+    if (status === 'error') {
+      // 失敗した転送には戻れないので部屋から抜ける。残っていると、同じコードで
+      // 入り直した相手が、もう応答しないこちらを待って時間切れになる。
+      // データチャネルは、受信側の transfer_error を送り切るために閉じない。
+      this.signaling.disconnect();
+    }
     this.emit({ type: 'status_change', data: { status } });
   }
 

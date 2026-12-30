@@ -211,6 +211,28 @@ describe('TransferManager の初期化失敗とシグナリング断', () => {
     });
   });
 
+  describe('失敗したら部屋から抜ける', () => {
+    beforeEach(async () => {
+      await manager.initializeAsReceiver();
+      fireSignaling('peer_joined', { role: 'sender', peerId: 'peer-1' });
+      fireWebRTC('connected');
+      expect(mocks.signalingClient.disconnect).not.toHaveBeenCalled();
+    });
+
+    it.each(['disconnected', 'error'])('WebRTC の %s でシグナリングを閉じる', (event) => {
+      fireWebRTC(event, new Error('ICE connection failed'));
+
+      expect(manager.currentStatus).toBe('error');
+      expect(mocks.signalingClient.disconnect).toHaveBeenCalledTimes(1);
+    });
+
+    it('データチャネルは閉じない（受信側の transfer_error を送り切るため）', () => {
+      fireWebRTC('disconnected');
+
+      expect(mocks.webrtcConnection.destroy).not.toHaveBeenCalled();
+    });
+  });
+
   describe('connected の重複', () => {
     it('受信側: 能力通知は 1 度だけ送る', async () => {
       await manager.initializeAsReceiver();
